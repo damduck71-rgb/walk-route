@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>도보 길찾기</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e1116);--ink:light-dark(#10131a,#e8ebf0);--sub:light-dark(#5a6270,#9aa3b2);--line:light-dark(#e3e6ea,#262b33);--acc:#0a5cff;--me:#e6261f;--dst:#00a05a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans KR",system-ui,sans-serif;display:grid;grid-template-rows:auto 1fr;overflow:hidden}
+header{padding:10px 12px;display:grid;gap:8px;border-bottom:1px solid var(--line);position:relative;z-index:1000;background:var(--bg)}
+h1{margin:0;font-size:20px;font-weight:800;line-height:1.1}
+form{display:flex;gap:6px}
+input{flex:1;font:inherit;font-size:16px;padding:10px 12px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input:focus{outline:none;border-color:var(--acc)}
+button{font:inherit;font-size:15px;font-weight:600;min-height:44px;padding:0 14px;border:0;border-radius:10px;background:var(--acc);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--ink);border:2px solid var(--line)}
+button.on{background:var(--me);border-color:var(--me);color:#fff}
+button:focus-visible{outline:3px solid #ffb400;outline-offset:2px}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#status{font-size:14px;color:var(--sub)}
+#results{position:absolute;left:12px;right:12px;top:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;max-height:50vh;overflow:auto;box-shadow:0 8px 24px #0003;display:none}
+#results button{display:block;width:100%;text-align:left;background:none;color:var(--ink);border-radius:0;border-bottom:1px solid var(--line);padding:10px 12px;font-weight:400}
+#results b{display:block;font-weight:600}
+#results small{color:var(--sub)}
+main{position:relative;display:grid;grid-template-columns:minmax(0,1fr)}
+#map{height:100%;min-height:200px}
+#panel{position:absolute;z-index:900;left:10px;right:10px;bottom:10px;max-width:420px;max-height:45%;overflow:auto;background:var(--bg);border-radius:14px;box-shadow:0 8px 28px #0004;padding:12px 14px;display:none}
+.big{display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+.big strong{font-size:30px;font-weight:800;line-height:1.05;color:var(--acc)}
+.big span{font-size:18px;font-weight:600}
+.alts{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.alts button{min-height:36px;font-size:13px;padding:0 10px}
+ol{margin:8px 0 0;padding-left:22px;font-size:15px}
+ol li{padding:4px 0;border-bottom:1px solid var(--line)}
+ol small{color:var(--sub)}
+.links{font-size:14px;margin-top:8px;color:var(--sub)}
+.links a{color:var(--acc);margin-right:10px}
+@media(min-width:900px){#panel{left:auto;right:14px;top:14px;bottom:auto;max-height:calc(100% - 28px)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>도보 길찾기</h1>
+  <form id="f" autocomplete="off">
+    <input id="q" type="search" placeholder="목적지 검색 (예: 서울역, 근처 카페 이름)" aria-label="목적지">
+    <button type="submit">검색</button>
+  </form>
+  <div class="row">
+    <button type="button" id="locBtn" class="ghost">내 위치</button>
+    <button type="button" id="followBtn" class="ghost" title="걸으면서 지도가 내 위치를 따라갑니다">따라가기</button>
+    <button type="button" id="startBtn" class="ghost" title="위치 권한이 없을 때 지도를 눌러 출발지를 정합니다">출발지 지정</button>
+    <button type="button" id="shareBtn" class="ghost">공유</button>
+  </div>
+  <div class="row">
+    <span id="status">위치를 확인하는 중…</span>
+  </div>
+  <div id="results"></div>
+</header>
+<main>
+  <div id="map"></div>
+  <section id="panel" aria-live="polite"></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const ROUTER='https://routing.openstreetmap.de/routed-foot/route/v1/foot/';
+const GEO='https://nominatim.openstreetmap.org/search';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const status=t=>$('status').textContent=t;
+
+const map=L.map('map',{zoomControl:true}).setView([37.5665,126.978],15);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap 기여자'}).addTo(map);
+
+let me=null,meMark=null,meAcc=null,dst=null,dstMark=null,dstName='목적지',follow=false,pickStart=false,routes=[],layers=[],sel=0,lastRouteFrom=null;
+
+function setMe(lat,lng,acc){
+  me=[lat,lng];
+  if(!meMark){
+    meAcc=L.circle(me,{radius:acc||30,color:'#e6261f',weight:1,fillOpacity:.12}).addTo(map);
+    meMark=L.circleMarker(me,{radius:9,color:'#fff',weight:3,fillColor:'#e6261f',fillOpacity:1}).addTo(map).bindTooltip('내 위치');
+  }else{meMark.setLatLng(me);meAcc.setLatLng(me).setRadius(acc||30)}
+  if(follow)map.panTo(me);
+}
+
+function locate(first){
+  if(!navigator.geolocation){status('이 브라우저는 위치 기능이 없습니다. "출발지 지정"을 쓰세요.');return}
+  status('위치를 확인하는 중…');
+  navigator.geolocation.watchPosition(p=>{
+    const {latitude:a,longitude:o,accuracy:c}=p.coords;
+    const firstFix=!me;
+    setMe(a,o,c);
+    status('내 위치 확인됨 (오차 약 '+Math.round(c)+'m)');
+    if(firstFix&&first)map.setView(me,16);
+    // 경로에서 50m 이상 움직이면 다시 계산
+    if(dst&&lastRouteFrom&&map.distance(me,lastRouteFrom)>50)route();
+  },e=>{
+    status(e.code===1?'위치 권한이 거부되었습니다. 주소창의 권한을 허용하거나 "출발지 지정"을 쓰세요.':'위치를 가져오지 못했습니다. "출발지 지정"을 쓰세요.');
+  },{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
+}
+
+$('locBtn').onclick=()=>{if(me)map.setView(me,17);else locate(true)};
+$('followBtn').onclick=()=>{follow=!follow;$('followBtn').classList.toggle('on',follow);if(follow&&me)map.panTo(me)};
+$('startBtn').onclick=()=>{pickStart=!pickStart;$('startBtn').classList.toggle('on',pickStart);status(pickStart?'지도에서 출발지를 누르세요':'')};
+
+$('shareBtn').onclick=async()=>{
+  const url=location.href.split('#')[0];
+  try{if(navigator.share){await navigator.share({title:'도보 길찾기',url});return}
+    await navigator.clipboard.writeText(url);status('링크를 복사했습니다')}catch(e){status('주소: '+url)}
+};
+
+map.on('click',e=>{
+  const {lat,lng}=e.latlng;
+  if(pickStart){pickStart=false;$('startBtn').classList.remove('on');setMe(lat,lng,5);status('출발지를 지정했습니다');if(dst)route();return}
+  setDst(lat,lng,'지도에서 고른 지점');
+});
+
+function setDst(lat,lng,name){
+  dst=[lat,lng];dstName=name;
+  if(!dstMark)dstMark=L.circleMarker(dst,{radius:10,color:'#fff',weight:3,fillColor:'#00a05a',fillOpacity:1}).addTo(map);
+  else dstMark.setLatLng(dst);
+  dstMark.bindTooltip(esc(name)).openTooltip();
+  route();
+}
+
+$('f').onsubmit=async ev=>{
+  ev.preventDefault();
+  const q=$('q').value.trim();if(!q)return;
+  const box=$('results');box.style.display='block';box.innerHTML='<button disabled>검색 중…</button>';
+  const c=me||[map.getCenter().lat,map.getCenter().lng];
+  const d=.15;
+  const u=GEO+'?format=jsonv2&limit=8&accept-language=ko&countrycodes=kr&q='+encodeURIComponent(q)+
+    '&viewbox='+(c[1]-d)+','+(c[0]+d)+','+(c[1]+d)+','+(c[0]-d);
+  try{
+    const r=await (await fetch(u)).json();
+    if(!r.length){box.innerHTML='<button disabled>검색 결과가 없습니다. 다른 이름으로 검색하거나 지도를 눌러 목적지를 고르세요.</button>';return}
+    r.sort((a,b)=>map.distance(c,[a.lat,a.lon])-map.distance(c,[b.lat,b.lon]));
+    box.innerHTML=r.map((x,i)=>{
+      const dist=map.distance(c,[x.lat,x.lon]);
+      return '<button data-i="'+i+'"><b>'+esc(x.name||x.display_name.split(',')[0])+'</b><small>'+fmtD(dist)+' · '+esc(x.display_name)+'</small></button>'}).join('');
+    box.querySelectorAll('button').forEach(b=>b.onclick=()=>{const x=r[b.dataset.i];box.style.display='none';setDst(+x.lat,+x.lon,x.name||x.display_name.split(',')[0])});
+  }catch(e){box.innerHTML='<button disabled>검색 서버에 연결하지 못했습니다.</button>'}
+};
+document.addEventListener('click',e=>{if(!e.target.closest('header'))$('results').style.display='none'});
+
+const fmtD=m=>m<1000?Math.round(m)+'m':(m/1000).toFixed(m<10000?1:0)+'km';
+const fmtT=s=>{const m=Math.max(1,Math.round(s/60));return m<60?m+'분':Math.floor(m/60)+'시간 '+(m%60)+'분'};
+const WALK=4.5/3.6; // 4.5km/h
+
+const DIR={left:'왼쪽',right:'오른쪽','slight left':'약간 왼쪽','slight right':'약간 오른쪽','sharp left':'크게 왼쪽','sharp right':'크게 오른쪽',straight:'직진',uturn:'유턴'};
+function say(s){
+  const m=s.maneuver,dir=DIR[m.modifier]||'',road=s.name?'<b>'+esc(s.name)+'</b> ':'';
+  switch(m.type){
+    case 'depart':return road+(road?'방향으로 ':'')+'출발';
+    case 'arrive':return '목적지 도착';
+    case 'roundabout':case 'rotary':return '회전교차로에서 '+(m.exit?m.exit+'번째 출구로 ':'')+'나가기';
+    case 'fork':return '갈림길에서 '+dir+' 길로 '+road;
+    case 'end of road':return '길 끝에서 '+dir+(dir==='직진'?'':'으로 ')+'가서 '+road;
+    case 'continue':case 'new name':return (dir&&dir!=='직진'?dir+'으로 ':'')+road+'계속 직진';
+    default:return (dir==='직진'?'직진':dir==='유턴'?'유턴':dir?dir+'으로 돌기':'진행')+(road?' → '+road:'');
+  }
+}
+
+let ctl=null;
+async function route(){
+  if(!me){status('먼저 내 위치를 확인하거나 "출발지 지정"으로 출발지를 정하세요.');return}
+  if(!dst)return;
+  ctl?.abort();ctl=new AbortController();
+  lastRouteFrom=me.slice();
+  status('도보 경로를 찾는 중…');
+  const u=ROUTER+me[1]+','+me[0]+';'+dst[1]+','+dst[0]+'?overview=full&geometries=geojson&steps=true&alternatives=3';
+  try{
+    const j=await (await fetch(u,{signal:ctl.signal})).json();
+    if(j.code!=='Ok'||!j.routes.length)throw new Error(j.message||'no route');
+    routes=j.routes.sort((a,b)=>a.distance-b.distance);
+    sel=0;draw(true);status('도보 경로 '+routes.length+'개를 찾았습니다');
+  }catch(e){if(e.name!=='AbortError'){status('경로를 찾지 못했습니다. 잠시 뒤 다시 시도하거나 목적지를 조금 옮겨 보세요.');$('panel').style.display='none'}}
+}
+
+function draw(fit){
+  layers.forEach(l=>map.removeLayer(l));layers=[];
+  routes.forEach((r,i)=>{if(i===sel)return;
+    const l=L.geoJSON(r.geometry,{style:{color:'#8a93a3',weight:6,opacity:.7}}).addTo(map).on('click',ev=>{L.DomEvent.stop(ev);sel=i;draw(false)});layers.push(l)});
+  const r=routes[sel];
+  layers.push(L.geoJSON(r.geometry,{style:{color:'#fff',weight:10,opacity:.9}}).addTo(map));
+  const main=L.geoJSON(r.geometry,{style:{color:'#0a5cff',weight:6}}).addTo(map);layers.push(main);
+  if(fit)map.fitBounds(main.getBounds(),{padding:[40,40]});
+  const steps=r.legs[0].steps;
+  const kakao='https://map.kakao.com/link/to/'+encodeURIComponent(dstName)+','+dst[0]+','+dst[1];
+  const naver='https://map.naver.com/p/directions/'+me[1]+','+me[0]+',출발,,/'+dst[1]+','+dst[0]+','+encodeURIComponent(dstName)+',,/-/walk';
+  $('panel').style.display='block';
+  $('panel').innerHTML=
+    '<div class="big"><strong>'+fmtT(r.distance/WALK)+'</strong><span>'+fmtD(r.distance)+'</span></div>'+
+    '<div style="color:var(--sub);font-size:14px">'+esc(dstName)+'까지 · '+(sel===0?'가장 짧은 도보길':'다른 경로')+' · 걷는 속도 4.5km/h 기준</div>'+
+    (routes.length>1?'<div class="alts">'+routes.map((x,i)=>'<button class="'+(i===sel?'':'ghost')+'" data-i="'+i+'">'+(i===0?'최단 ':'경로 '+(i+1)+' ')+fmtD(x.distance)+'</button>').join('')+'</div>':'')+
+    '<ol>'+steps.map(s=>'<li>'+say(s)+(s.distance>0?' <small>'+fmtD(s.distance)+'</small>':'')+'</li>').join('')+'</ol>'+
+    '<div class="links">다른 지도로 보기: <a href="'+kakao+'" target="_blank" rel="noopener">카카오맵</a><a href="'+naver+'" target="_blank" rel="noopener">네이버 지도</a></div>';
+  $('panel').querySelectorAll('.alts button').forEach(b=>b.onclick=()=>{sel=+b.dataset.i;draw(false)});
+}
+
+locate(true);
+}
+</script>
+</body>
+</html>
